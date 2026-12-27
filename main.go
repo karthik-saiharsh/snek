@@ -1,7 +1,10 @@
-package snek
+package main
 
 import (
+	"fmt"
 	"image/color"
+	"math/rand/v2"
+	"os"
 	"strings"
 	"time"
 
@@ -10,9 +13,7 @@ import (
 )
 
 const (
-	boardWidth  = 30
-	boardHeight = 18
-	tickRate    = 120 * time.Millisecond
+	tickRate = 120 * time.Millisecond
 )
 
 type Point struct {
@@ -40,6 +41,8 @@ type Model struct {
 	paused   bool
 	gameOver bool
 	won      bool
+	width    int
+	height   int
 }
 
 // Colors and styling
@@ -68,52 +71,36 @@ var (
 )
 
 func InitialModel() Model {
-	m := Model{
-		snake: []Point{
-			{X: 10, Y: 8},
-			{X: 9, Y: 8},
-			{X: 8, Y: 8},
-		},
-		dir:     Right,
-		nextDir: Right,
-	}
-
-	m.spawnApple()
-	return m
+	return Model{}
 }
 
 func (m *Model) spawnApple() bool {
-	// Find a free 2x2 area for the apple
-	for y := 0; y < boardHeight-1; y++ {
-		for x := 0; x < boardWidth-1; x++ {
-			candidate := Point{X: x, Y: y}
+	var candidates []Point
 
-			apple_box := []Point{candidate, {X: x + 1, Y: y}, {X: x, Y: y + 1}, {X: x + 1, Y: y + 1}}
+	occupied := make(map[Point]bool)
+	for _, cell := range m.snake {
+		occupied[cell] = true
+	}
 
-			occupied := false
-
-			for _, cell := range apple_box {
-				for _, snake_cell := range m.snake {
-					if cell == snake_cell {
-						occupied = true
-						break
-					}
-				}
-
-				if occupied {
-					break
-				}
+	for y := 0; y < m.height-1; y++ {
+		for x := 0; x < m.width-1; x++ {
+			if occupied[Point{x, y}] ||
+				occupied[Point{x + 1, y}] ||
+				occupied[Point{x, y + 1}] ||
+				occupied[Point{x + 1, y + 1}] {
+				continue
 			}
 
-			// If found a good candidate, use it
-			if !occupied {
-				m.apple = candidate
-				return true
-			}
+			candidates = append(candidates, Point{x, y})
 		}
 	}
 
-	return false
+	if len(candidates) == 0 {
+		return false
+	}
+
+	m.apple = candidates[rand.IntN(len(candidates))]
+	return true
 }
 
 func tick() tea.Cmd {
@@ -159,12 +146,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		case "r":
 			if m.gameOver {
-				return InitialModel(), tick()
+				m.resetGame()
+				return m, tick()
 			}
 		}
 
 	case tickMsg:
-		if m.paused || m.gameOver {
+
+		if m.gameOver {
+			return m, nil
+		}
+
+		if m.paused || len(m.snake) == 0 {
 			return m, tick()
 		}
 
@@ -185,10 +178,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		// Check Border Collision
-		if nextHead.X < 0 || nextHead.X >= boardWidth ||
-			nextHead.Y < 0 || nextHead.Y >= boardHeight {
+		if nextHead.X < 0 || nextHead.X >= m.width ||
+			nextHead.Y < 0 || nextHead.Y >= m.height {
 			m.gameOver = true
-			return m, tick()
+			return m, nil
 		}
 
 		// Check if in Apple region (2x2)
@@ -209,7 +202,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// If the new head is touching the snake body, stop the game
 			if nextHead == cell {
 				m.gameOver = true
-				tick()
+				return m, nil
 			}
 		}
 
@@ -228,7 +221,46 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.snake = m.snake[:len(m.snake)-1]
 		}
 
+		if m.gameOver {
+			return m, nil
+		}
+
 		return m, tick()
+
+	case tea.WindowSizeMsg:
+		m.width = (msg.Width - 6) / 2
+		m.height = msg.Height - 8
+
+		if m.width < 4 {
+			m.width = 4
+		}
+		if m.height < 2 {
+			m.height = 2
+		}
+
+		// Initialize after receiving the terminal dimensions.
+		if len(m.snake) == 0 {
+			m.resetGame()
+			return m, nil
+		}
+
+		// Reset if shrinking the terminal puts the snake outside.
+		for _, p := range m.snake {
+			if p.X >= m.width || p.Y >= m.height {
+				m.resetGame()
+				return m, nil
+			}
+		}
+
+		// Replace the apple if it no longer fits.
+		if m.apple.X+1 >= m.width || m.apple.Y+1 >= m.height {
+			if !m.spawnApple() {
+				m.gameOver = true
+				m.won = true
+			}
+		}
+
+		return m, nil
 	}
 
 	return m, nil
@@ -241,6 +273,11 @@ func renderCell(c color.Color) string {
 }
 
 func (m Model) renderBoard() string {
+
+	if len(m.snake) == 0 {
+		return ""
+	}
+
 	var board strings.Builder
 
 	// Calculate the snake gradient dynamically
@@ -264,8 +301,8 @@ func (m Model) renderBoard() string {
 	}
 
 	// Render the board
-	for y := 0; y < boardHeight; y++ {
-		for x := 0; x < boardWidth; x++ {
+	for y := 0; y < m.height; y++ {
+		for x := 0; x < m.width; x++ {
 			p := Point{X: x, Y: y}
 
 			if snakeExists(snakeCells, p) {
@@ -277,7 +314,7 @@ func (m Model) renderBoard() string {
 			}
 		}
 
-		if y < boardHeight-1 {
+		if y < m.height-1 {
 			board.WriteByte('\n')
 		}
 	}
@@ -286,7 +323,46 @@ func (m Model) renderBoard() string {
 }
 
 func (m Model) View() tea.View {
-	return tea.NewView("")
+	header := lipgloss.JoinHorizontal(lipgloss.Left, tileStyle.Render("S N A K E"), scoreStyle.Render(fmt.Sprintf("    SCORE: %d", m.score)))
+
+	footer := helpStyle.Render(
+		"WASD / ARROWS: MOVE     SPACE: PAUSE     Q: QUIT",
+	)
+
+	if m.paused {
+		footer = tileStyle.Render("PAUSED - PRESS SPACE TO RESUME")
+	}
+
+	if m.gameOver {
+		if m.won {
+			footer = tileStyle.Render("YOU WIN! - PRESS R TO PLAY AGAIN")
+		} else {
+			footer = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#FF5555")).
+				Bold(true).
+				Render("GAME OVER - PRESS R TO RESTART")
+		}
+	}
+
+	content := lipgloss.JoinVertical(
+		lipgloss.Center,
+		header,
+		"",
+		m.renderBoard(),
+		"",
+		footer,
+	)
+
+	screen := lipgloss.NewStyle().
+		Background(bgColor).
+		Foreground(textColor).
+		Padding(1, 2).
+		Render(content)
+
+	view := tea.NewView(screen)
+	view.AltScreen = true
+
+	return view
 }
 
 // Helpers
@@ -298,4 +374,32 @@ func snakeExists(cells map[Point]color.Color, p Point) bool {
 func appleExists(cells map[Point]color.Color, p Point) bool {
 	_, ok := cells[p]
 	return ok
+}
+
+func (m *Model) resetGame() {
+	x, y := m.width/2, m.height/2
+
+	m.snake = []Point{
+		{X: x, Y: y},
+		{X: x - 1, Y: y},
+		{X: x - 2, Y: y},
+	}
+
+	m.dir = Right
+	m.nextDir = Right
+	m.score = 0
+	m.paused = false
+	m.gameOver = false
+	m.won = false
+	m.spawnApple()
+}
+
+// Main
+func main() {
+	p := tea.NewProgram(InitialModel())
+
+	if _, err := p.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(1)
+	}
 }
